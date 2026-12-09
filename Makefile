@@ -1,4 +1,4 @@
-.PHONY: test demo bench fault-replay serve clean
+.PHONY: test demo bench fault-replay batch-replay serve clean
 
 PYTHONPATH := src
 
@@ -13,6 +13,9 @@ bench:
 
 fault-replay:
 	PYTHONPATH=$(PYTHONPATH) python3 -m truckpart_rank_norm.cli fault-replay
+
+batch-replay:
+	PYTHONPATH=$(PYTHONPATH) python3 -m truckpart_rank_norm.cli batch-replay --items 240 --perf-items 480
 
 serve:
 	PYTHONPATH=$(PYTHONPATH) python3 -m truckpart_rank_norm.cli serve --host 0.0.0.0 --port 8000

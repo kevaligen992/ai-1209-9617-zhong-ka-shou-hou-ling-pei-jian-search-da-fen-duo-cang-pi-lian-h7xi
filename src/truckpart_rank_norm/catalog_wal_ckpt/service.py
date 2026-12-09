@@ -8,7 +8,7 @@ import json
 import sqlite3
 import time
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from truckpart_rank_norm.rank_weight_accum.contracts import WeightStateSnapshot
 from truckpart_rank_norm.spare_norm_reducer.contracts import DepotStatShard, NormStatsSnapshot
@@ -117,6 +117,25 @@ class CatalogWalCkptService:
     def journal_mode(self) -> str:
         row = self._conn.execute("PRAGMA journal_mode").fetchone()
         return str(row[0]).lower() if row else ""
+
+    @property
+    def connection(self) -> sqlite3.Connection:
+        """Shared WAL connection used by adjacent batch checkpoint tables."""
+        return self._conn
+
+    def get_idempotency_record(self, idem_key: str) -> dict[str, Any] | None:
+        """Return the stored idempotency response for a key without verifying a payload hash."""
+        row = self._conn.execute(
+            "SELECT operation, payload_hash, response_json FROM idempotency_keys WHERE idem_key = ?",
+            (idem_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "operation": str(row["operation"]),
+            "payload_hash": str(row["payload_hash"]),
+            "response_json": str(row["response_json"]),
+        }
 
     def close(self) -> None:
         self._conn.close()

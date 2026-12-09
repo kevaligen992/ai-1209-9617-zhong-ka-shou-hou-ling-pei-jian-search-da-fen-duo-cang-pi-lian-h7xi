@@ -12,6 +12,7 @@ from typing import Sequence
 
 from truckpart_rank_norm.coordinator import RankNormCoordinator
 from truckpart_rank_norm.http_api import make_http_server
+from truckpart_rank_norm.batch_recovery import run_batch_recovery_replay
 
 
 def run_demo(db_path: str = ":memory:") -> dict[str, object]:
@@ -89,6 +90,11 @@ def run_fault_replay() -> dict[str, object]:
             coord.close()
 
 
+def run_batch_recovery(items: int = 240, perf_items: int = 480) -> dict[str, object]:
+    """Run the batch restart-recovery, interleaved-retry, adjudication, and 2x budget replay."""
+    return run_batch_recovery_replay(item_count=items, perf_items=perf_items)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="truckpart-rank-norm",
@@ -99,6 +105,20 @@ def build_parser() -> argparse.ArgumentParser:
     bench_p = sub.add_parser("bench", help="Run parity and O(N) memory benchmark")
     bench_p.add_argument("--items", type=int, default=400, help="Number of synthetic impressions")
     sub.add_parser("fault-replay", help="Replay numerical, concurrency, and rollback edge faults")
+    batch_replay_p = sub.add_parser(
+        "batch-replay",
+        aliases=[
+            "batch-recovery",
+            "recovery-replay",
+            "batch-resume",
+            "batch-recover",
+            "batch-checkpoint",
+            "delivery-replay",
+        ],
+        help="Replay mid-run restart, interleaved depot reports, idempotent retries, and delivery adjudication",
+    )
+    batch_replay_p.add_argument("--items", type=int, default=240, help="Impressions in the main recovery batch")
+    batch_replay_p.add_argument("--perf-items", type=int, default=480, help="Impressions for the 2x time/memory budget probe")
     serve_p = sub.add_parser("serve", help="Start standard-library HTTP server")
     serve_p.add_argument("--host", default="0.0.0.0", help="Bind host address")
     serve_p.add_argument("--port", type=int, default=8000, help="Bind port")
@@ -123,6 +143,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload = run_fault_replay()
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0 if payload.get("all_fault_checks_passed") else 1
+    if args.command in (
+        "batch-replay",
+        "batch-recovery",
+        "recovery-replay",
+        "batch-resume",
+        "batch-recover",
+        "batch-checkpoint",
+        "delivery-replay",
+    ):
+        payload = run_batch_recovery(items=args.items, perf_items=args.perf_items)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if payload.get("all_batch_recovery_checks_passed") else 1
     if args.command == "serve":
         coord = RankNormCoordinator(db_path=args.db_path)
         server = make_http_server(args.host, args.port, coord)

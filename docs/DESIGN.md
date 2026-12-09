@@ -42,3 +42,14 @@ oem_pad_masker ──▶ spare_norm_reducer ──▶ rank_weight_accum
 2. 恢复目标版本的均值、方差与权重快照并递增 `lock_rev`；
 3. 将回滚点之后生成的分片与累积缓存标记为失效；
 4. 同步更新 `stock_skew_fence` 中的活跃版本栅栏，阻止后续携带陈旧版本号的异步分片写入。
+
+## 4. 批次中断恢复与交付裁定（`batch_recovery`）
+
+在七个子系统之上新增批次编排层，把“一次多仓批量打分”建模为可持久化、可恢复、可裁定交付的 `BatchRun`：
+
+1. **清单与仓报告检查点**：`create_batch` 落定批次的完整仓清单与优先级；每个仓的补报以 `report_id`（或幂等键）为单位写入 `batch_depot_reports`，负载哈希基于规范化键序 JSON。提交即持久化（`BEGIN IMMEDIATE` 事务），因此进程重启后 `received_depot_ids` 仍在，客户端只需补传缺失仓。
+2. **乱序/重试的确定性重组**：交付前从全部持久化报告重建记录，统一经 `execute_batch_pipeline`（与 `RankNormCoordinator.score_batch` 同一计算路径：规范键排序、十进制锚点归约、偏斜阻尼、梯度累积、8 位小数评分）。归约本身排列不变，报告分块顺序、交错到达与重复重试只改变输入拼接顺序；摄取层的规范主键去重吸收重试，实测恢复批次的 `scored_slots`、统计 digest 与权重 digest 和整批直跑逐位一致。
+3. **双层幂等台账**：批次本地 `batch_ledger_entries` 以唯一幂等键记录创建/收报/权重绑定/交付；全局 `catalog_wal_ckpt.idempotency_keys` 以 `batch-delivery:{batch_id}` 记录规则版本提交。交付重试或“提交后、本地终态落账前崩溃”的重启都能回放同一 `norm_version/lock_rev/result_digest`，规则版本与台账流水不重复。
+4. **批次权重绑定与可复核**：每次评分（含线程池并发评分）前，把当时台账活跃规则的 stats/weights/version/lock_rev 与自洽 digest 写入 `batch_weight_bindings`。交付时若全局锁已被更早裁定的批次推进，则以最新规则重基重组（有界重试）；`verify_batch_audit` 用**该批自己的绑定**（而非当前全局版本）重算并比对结果 digest、逐槽分数、绑定 digest 与台账规则，解决“并发出分时排名权重须能从该批台账复核”。
+5. **交付裁定不被慢仓阻塞**：`BatchDeliveryScheduler.adjudicate` 是持久化状态的纯函数，排序键 `(-priority, ready_at, created_at, batch_id)`；清单未齐的批次判 `WAIT` 并列出缺失仓，已就绪批次按裁定顺序交付。慢仓批次的报告迟到后重新进入 `DELIVER` 队列，重复裁定结果稳定。
+6. **资源预算**：报告以紧凑 JSON 单行持久化、分数落入 `batch_score_rows`，重组时复用既有流式/高精度归约，不复制多份全量对象；`measure_recovery_overhead` 以与 `sku_parity_probe` 相同的 `tracemalloc`+`perf_counter` 方法学对照连续整批，要求耗时与峰值内存比率均不超过 2。
